@@ -1,8 +1,8 @@
-# Rough Cut Studio licence
+# Simlibas Studio licence
 
 Copyright (c) 2026 Ayşe İpek. All rights reserved except as granted below.
 
-Rough Cut Studio is free to use. You may:
+Simlibas Studio is free to use. You may:
 
 - install and use the skill on your own computers and with your own AI agents, at no cost;
 - use everything it produces (logs, reels, timelines, subtitles, graded and cut videos, LUTs it writes) in your

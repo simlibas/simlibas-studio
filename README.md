@@ -1,13 +1,13 @@
-# Rough Cut Studio
+# Simlibas Studio
 
-[![Release](https://img.shields.io/github/v/release/simlibas/rough-cut-studio?label=release)](https://github.com/simlibas/rough-cut-studio/releases/latest)
+[![Release](https://img.shields.io/github/v/release/simlibas/simlibas-studio?label=release)](https://github.com/simlibas/simlibas-studio/releases/latest)
 ![Free](https://img.shields.io/badge/price-free-2ea44f)
 ![Claude skill](https://img.shields.io/badge/Claude-skill-d97757)
 ![Runs locally](https://img.shields.io/badge/runs-on%20your%20computer-555)
 
-**Make the film you already shot.** A free skill for Claude that turns a folder of raw footage into a first cut you can finish yourself. **[Türkçe aşağıda ↓](#türkçe)**
+**Make the film you already shot.** By Ayşe İpek. A free skill for Claude that turns a folder of raw footage into a first cut, with colour, sound and subtitles. You finish it yourself. **[Türkçe aşağıda ↓](#türkçe)**
 
-![Rough Cut Studio](assets/cover.jpg)
+![Simlibas Studio](assets/cover.jpg)
 
 ## Why I made it
 
@@ -22,7 +22,7 @@ Now it takes me from a messy folder to a first cut, and I do the part I love.
 | | What you can ask |
 |---|---|
 | Sort | "Log my footage", "which clips are usable?", "what is missing for the story?" |
-| Rough cut | "Make a 3-minute cut and let my grandfather tell the story" |
+| Rough cut | "Pick the best moments and make me a 3-minute film" |
 | Interviews | cut the ums, long pauses and the interviewer's questions, lay B-roll on a second track |
 | Repair | steady handheld shots, clean noisy speech |
 | Colour | F-Log and F-Log2 conversion, matching between clips, 15 looks, match to a reference photo, `.cube` export |
@@ -39,9 +39,9 @@ You finish it in Premiere, DaVinci Resolve or Final Cut. For CapCut there is an 
 
 ## Install
 
-**Claude:** download **[rough-cut-studio.skill](https://github.com/simlibas/rough-cut-studio/releases/latest/download/rough-cut-studio.skill)** and add it in Claude's Skills settings. Then tell Claude where your footage is.
+**Claude:** download **[simlibas-studio.skill](https://github.com/simlibas/simlibas-studio/releases/latest/download/simlibas-studio.skill)** and add it in Claude's Skills settings. Then tell Claude where your footage is.
 
-**Claude Code:** copy `skills/rough-cut-studio` into `~/.claude/skills/`.
+**Claude Code:** copy `skills/simlibas-studio` into `~/.claude/skills/`.
 
 **You need:** Python 3.10 or newer and ffmpeg. No GPU. On first use it checks your computer, tells you what is missing and asks before it installs or downloads anything. The core models are about 2.7 MB. Subtitles need a Whisper model, from 150 MB to 3.1 GB, your choice.
 
@@ -62,6 +62,8 @@ Working on your own computer is best for big folders. If you upload to a cloud s
 ## Licence
 
 Free to use, paid client work included. Please don't sell it or republish it as your own. The full text is in [LICENSE.md](LICENSE.md). Models and libraries keep their own licences, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Simlibas Studio is an independent project by Ayşe İpek. It isn't connected to the makers of the editing apps mentioned here.
 
 Made by **Ayşe İpek**, filmmaker, Istanbul · [Portfolio](https://ayseipekfilm.netlify.app/) · [Instagram @simlibas](https://www.instagram.com/simlibas/) · [Retouch Studio](https://github.com/simlibas/retouch-studio)
 
@@ -88,7 +90,7 @@ Bu skill o klasörler yüzünden çıktı. İlk hâli sadece hangi klipte ne old
 
 ### Kurulum
 
-**[rough-cut-studio.skill](https://github.com/simlibas/rough-cut-studio/releases/latest/download/rough-cut-studio.skill)** dosyasını indir, Claude'un Skills ayarlarından ekle, sonra görüntülerinin nerede olduğunu söyle. Python 3.10+ ve ffmpeg gerekir. Eksik bir şey varsa söyler, indirmeden önce sorar.
+**[simlibas-studio.skill](https://github.com/simlibas/simlibas-studio/releases/latest/download/simlibas-studio.skill)** dosyasını indir, Claude'un Skills ayarlarından ekle, sonra görüntülerinin nerede olduğunu söyle. Python 3.10+ ve ffmpeg gerekir. Eksik bir şey varsa söyler, indirmeden önce sorar.
 
 ### Görüntülerin ve gizlilik
 
