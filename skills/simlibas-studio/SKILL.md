@@ -93,7 +93,13 @@ preview frames (contact sheets), measurements and transcripts. Say this if the u
    stutters and pauses over 0.7 s (`--pause`, `--keep`, `--strong` also cuts stand-alone "şey/yani/like"). Report how
    many seconds it saved and what it cut; `tight/<id>_cuts.json` lists every cut for checking. No cut ever touches a
    word that stays: a cut that would clip a word is narrowed or dropped (a few "eee" left in beat half a word), and
-   `words_touched` must be 0. `--render --clean --grade --subs-burn` renders a watchable preview; `--punch-in 1.15`
+   `words_touched` must be 0. Whisper's word times can be 0.1-0.3 s off, so they only say *what* to cut: every cut
+   edge is then moved to the nearest quiet moment in the clip's own sound, so no letter is clipped. A filler that
+   runs into the next word with no gap is left in (`fillers_left_joined`). `edges_on_sound` must be 0; if it is
+   not, listen at each time in `listen_at_s` and tell the user, or drop that cut from `<id>_cuts.json`.
+   `--no-snap` turns this off (only to compare). A phone often records the first 0.3 s of a clip as silence, so a
+   clip that starts on a word has lost its first syllable: say so, it cannot be repaired in the edit.
+   `--render --clean --grade --subs-burn` renders a watchable preview; `--punch-in 1.15`
    zooms every other piece a little so the jump cuts read as a change of angle. If speakers.py ran and the questions
    are kept, the second voice's subtitles are yellow italic with a leading dash.
 7. **Colour** when the user wants a consistent or finished look. If a clip is flagged *flat picture: probably log
@@ -185,9 +191,14 @@ preview frames (contact sheets), measurements and transcripts. Say this if the u
      the user puts them on an overlay track by hand.
    - `--music a.mp3,b.mp3,c.mp3`: the user's own music (ask for it: one track per chapter, e.g. an energetic one for
      the opening and calm ones for the rest). Writes `music_bed.wav` for the whole cut, to put at 0:00 on its own
-     track: one track per chapter (looped with a crossfade if short, crossfaded between chapters), dipped to `--duck
-     -20` dB under speech (fast down, slow back up) and `--bed -9` dB between, fading out at the end. Only use music
-     the user has the rights to (their own, generated for them, or licensed).
+     track: one track per chapter (looped with a crossfade if short, crossfaded between chapters), at `--duck -15` dB
+     under speech and `--bed -9` dB between, fading out at the end. The music must never go in and out in the
+     pauses between sentences: it goes down once before a stretch of talking, stays down through every pause
+     shorter than `--hold 8` seconds, and comes back slowly (about 2 s) only when nobody speaks for longer. Each
+     song's own quiet bars and fade-out are evened out too, because under talking they sound like the music
+     dropping out (`--keep-dynamics` leaves them). Music that disappears under speech and pops back is the first
+     thing a client hears as amateur: check `music_bed.wav` against the talking before sending anything. Only use
+     music the user has the rights to (their own, generated for them, or licensed).
    - `--titles` shows each chapter title over its first 3 s; `--punch-in 1.15` softens jump cuts (off by default; on every
      cut of a long video it is too much); `--grade` bakes the
      colour in; `--edl` writes `rough_cut.edl` for other editors.
@@ -296,6 +307,11 @@ A pattern to offer, not a rule; follow the user's own style when they have one o
 - Translations are only as right as the transcript they come from; check low-confidence lines first.
 - Interviewer detection relies on the interviewer being off-mic (quieter) or clearly different in pitch; two people
   on one mic at the same distance may not separate.
+- Cut edges are placed on quiet moments, measured against the clip's own background. In a loud place (a night
+  market, music playing) there may be no quiet moment near a filler; that filler stays in, and the background
+  still jumps a little at every jump cut.
+- Subtitles made from Whisper's word times can run up to a second or two early or late after tightening. Before
+  burning them in for a client, check every line's first word against the sound, not only the text.
 - Filler cutting only finds sounds Whisper wrote down; fillers it skipped stay in. Very tight jump cuts can feel abrupt:
   raise `--keep` for a calmer rhythm. Pieces under 0.5 s between two cuts (`--min-piece`) are joined to a neighbour
   so nothing flashes on screen; a filler next to a short word may then stay.
