@@ -2,7 +2,7 @@
 """Turn the rough cut from timeline.py into files: CapCut clips, an EDL, a music bed and a preview.
 
   python render.py LOG_DIR [--capcut] [--preview] [--edl] [--grade] [--crf 18] [--punch-in 1.15]
-                           [--titles] [--music a.mp3,b.mp3] [--duck -20] [--bed -9] [--lufs -14]
+                           [--titles] [--music a.mp3,b.mp3] [--duck -15] [--hold 8] [--bed -9] [--lufs -14]
 
 Reads LOG_DIR/timeline/items.json (written by timeline.py) and writes, in LOG_DIR/timeline/:
   capcut_clips/001_C011.mp4 ...  every piece in order (and rough_cut_order.txt): select all, drag into CapCut
@@ -61,12 +61,35 @@ def zooms(items, z):
     return out
 
 
-def load(path):
+def even_out(a, lift=10.0, cut=3.0):
+    """A song has quiet bars, breakdowns and a fading tail. Under talking, where the music is already low, those
+    sound like the music dropping out and coming back. Pull the level of every second towards the song's median
+    (at most +`lift` / -`cut` dB, changing slowly) and drop the tail that fades away."""
+    if len(a) < 3 * SR:
+        return a
+    mono = a.mean(1).astype(np.float64)
+    hop = SR // 20
+    c = np.concatenate([[0.0], np.cumsum(mono ** 2)])
+    at = np.arange(0, len(mono), hop)
+    lo, hi = np.maximum(0, at - SR // 2), np.minimum(len(mono), at + SR // 2)
+    lev = 10 * np.log10((c[hi] - c[lo]) / (hi - lo) + 1e-10)
+    mid = float(np.median(lev))
+    full = np.where(lev > mid - 9)[0]
+    end = min(len(mono), int(at[full[-1]]) + SR // 2) if len(full) else len(mono)
+    g = np.clip(mid - lev, -cut, lift)
+    k = np.exp(-0.5 * (np.arange(-24, 25) / 8.0) ** 2)
+    g = np.convolve(np.pad(g, 24, mode="edge"), k / k.sum(), "valid")
+    gain = 10 ** (np.interp(np.arange(len(mono)), at, g) / 20)
+    return (a * gain[:, None].astype(np.float32))[:end]
+
+
+def load(path, even=True):
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "2", "-ar", str(SR), "-"],
                          capture_output=True).stdout
     a = np.frombuffer(raw, np.float32).reshape(-1, 2)
     rms = float(np.sqrt(np.mean(a ** 2))) or 1.0
-    return a * (10 ** (-14 / 20) / rms)
+    a = a * (10 ** (-14 / 20) / rms)
+    return even_out(a) if even else a
 
 
 def xfade(a, b, sec):
@@ -77,8 +100,27 @@ def xfade(a, b, sec):
     return np.concatenate([a[:-n], a[-n:] * (1 - r) + b[:n] * r, b[n:]])
 
 
-def music_bed(tracks, cuts, total, speech, duck, bed):
-    songs = [load(t) for t in tracks]
+def duck_curve(total, speech, duck, bed, hold=8.0, down=1.4, up=2.2, wait=0.5):
+    """Music level in dB, 100 values a second. The music goes down once before a stretch of talking and comes
+    back only when nobody has spoken for `hold` seconds: it must not pump up and down in the pauses between
+    sentences. Slow, even ramps (`down` s before the first word, `up` s after `wait` s of quiet)."""
+    n = int(total * 100) + 1
+    t = np.arange(n) / 100.0
+    blocks = []
+    for x, y in sorted(speech):
+        if blocks and x - blocks[-1][1] < hold:
+            blocks[-1][1] = max(blocks[-1][1], y)
+        else:
+            blocks.append([x, y])
+    low = np.zeros(n)
+    for x, y in blocks:
+        r = np.clip((t - (x - down - 0.1)) / down, 0, 1) * np.clip(1 - (t - (y + wait)) / up, 0, 1)
+        low = np.maximum(low, r * r * (3 - 2 * r))
+    return (bed + (duck - bed) * low).astype(np.float32)
+
+
+def music_bed(tracks, cuts, total, speech, duck, bed, hold=8.0, even=True):
+    songs = [load(t, even) for t in tracks]
     bounds = sorted(set([0.0] + [c for c in cuts if 0 < c < total])) + [total]
     out, k = np.zeros((0, 2), np.float32), 0
     for s0, s1 in zip(bounds, bounds[1:]):
@@ -90,14 +132,8 @@ def music_bed(tracks, cuts, total, speech, duck, bed):
         part = part[:need]
         out = part[:int((s1 - s0) * SR)] if not len(out) else xfade(out, part, 2)[:int(s1 * SR)]
     out = np.pad(out, ((0, max(0, int(total * SR) - len(out))), (0, 0)))[:int(total * SR)]
-    n = int(total * 100) + 1
-    want = np.full(n, bed, np.float32)
-    for x, y in speech:
-        want[max(0, int((x - 0.15) * 100)):int((y + 0.2) * 100)] = duck
-    g, cur = np.empty(n, np.float32), bed
-    for i, w in enumerate(want):
-        cur += (w - cur) * (1 - np.exp(-1 / (100 * (0.3 if w < cur else 1.5))))
-        g[i] = cur
+    g = duck_curve(total, speech, duck, bed, hold)
+    n = len(g)
     gain = 10 ** (np.interp(np.arange(len(out)) / SR, np.arange(n) / 100, g) / 20)
     fade = np.clip((total - np.arange(len(out)) / SR) / 3, 0, 1)
     return np.clip(out * (gain * fade)[:, None], -1, 1)
@@ -114,7 +150,11 @@ def main():
     ap.add_argument("--punch-in", type=float, default=0, help="zoom for every other jump-cut piece, e.g. 1.15")
     ap.add_argument("--titles", action="store_true", help="chapter titles over the start of each chapter")
     ap.add_argument("--music", default="", help="music files, comma separated: one per chapter, in order")
-    ap.add_argument("--duck", type=float, default=-20, help="music level under speech, dB")
+    ap.add_argument("--duck", type=float, default=-15, help="music level under speech, dB (-60: no music under speech)")
+    ap.add_argument("--hold", type=float, default=8.0,
+                    help="the music stays down through pauses in the talking shorter than this, seconds")
+    ap.add_argument("--keep-dynamics", action="store_true",
+                    help="leave the songs' own quiet bars and fade-outs as they are (default: evened out)")
     ap.add_argument("--bed", type=float, default=-9, help="music level between speech, dB")
     ap.add_argument("--lufs", type=float, default=-14, help="loudness of the preview mix (YouTube: -14)")
     a = ap.parse_args()
@@ -184,7 +224,7 @@ def main():
         missing = [t for t in tracks if not Path(t).exists()]
         if missing:
             sys.exit(json.dumps({"ok": False, "error": f"music not found: {missing}"}))
-        mix = music_bed(tracks, cuts, total, speech, a.duck, a.bed)
+        mix = music_bed(tracks, cuts, total, speech, a.duck, a.bed, a.hold, not a.keep_dynamics)
         bed = out / "music_bed.wav"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-",
                         "-c:a", "pcm_s16le", str(bed)], input=mix.astype(np.float32).tobytes())

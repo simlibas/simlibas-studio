@@ -12,6 +12,10 @@ Needs subtitles.py first (it keeps the fillers in the word list). For each clip 
   <id>_tight.mp4     (with --render) a rendered preview with tiny audio fades on every cut
 Fillers are only cut where Whisper heard them as separate words; --strong also cuts "şey", "yani", "like"
 when they stand alone. The cut list is a suggestion: an editor may want some pauses back for rhythm.
+
+Whisper's word times can be 0.1-0.3 s off, so they are not trusted for the cut itself: every cut edge is moved
+to the nearest quiet moment in the clip's own sound. A filler that runs into the next word with no gap between
+them cannot be cut without clipping a letter, and is left in. `edges_on_sound` in the report must be 0.
 """
 import argparse, json, re, subprocess, sys
 from pathlib import Path
@@ -20,6 +24,8 @@ import argparse, json, shutil, subprocess, sys
 from fractions import Fraction
 from xml.sax.saxutils import escape, quoteattr
 import argparse, json, re, sys
+
+import numpy as np
 
 RATES = {23.98: (24000, 1001), 23.976: (24000, 1001), 29.97: (30000, 1001), 59.94: (60000, 1001), 47.95: (48000, 1001)}
 
@@ -149,11 +155,108 @@ def protect(a, b, r, words, meant):
     return a, b, r
 
 
-def touching(cuts, words, meant):
-    return sum(1 for a, b, _ in cuts for i, w in enumerate(words) if i not in meant and w["s"] < b and w["e"] > a)
+def envelope(path):
+    """Loudness of the clip's sound in dB, one value per 10 ms (speech band only)."""
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", "16000",
+                          "-af", "highpass=f=120,lowpass=f=7000", "-f", "f32le", "-"], capture_output=True).stdout
+    x = np.frombuffer(raw, np.float32).astype(np.float64)
+    if len(x) < 3200:
+        return None
+    c = np.concatenate([[0.0], np.cumsum(x * x)])
+    i = np.arange(len(x) // 160) * 160
+    a, b = np.maximum(0, i - 160), np.minimum(len(x), i + 160)
+    return 10 * np.log10((c[b] - c[a]) / (b - a) + 1e-10)
 
 
-def plan(words, dur, pause, keep, stutter, strong, extra=(), min_piece=0.5):
+class Quiet:
+    """Tells whether a moment of the clip is quiet enough to cut at, and finds the nearest one that is."""
+    REACH = 0.32      # how far a cut edge may move, seconds
+    BELOW = 12.0      # a cut must sit this many dB under the level of the speech ...
+    NEAR_FLOOR = 3.0  # ... or within this of the local background (steady noise, a street, a crowd)
+
+    INSIDE = 0.12     # how far into a word (by Whisper's times) an edge may go: its times are that unsure
+
+    def __init__(self, env, words, meant=()):
+        self.e = env
+        n = len(env)
+        self.word = np.zeros(n, bool)     # inside a word that stays
+        self.kept = sorted((w["s"], w["e"]) for i, w in enumerate(words) if i not in meant)
+        for x, y in self.kept:
+            self.word[max(0, int(x * 100)):int(y * 100) + 1] = True
+        mids = [int((w["s"] + w["e"]) * 50) for w in words if norm(w["w"]) not in FILLERS]
+        lv = [env[max(0, m - 5):m + 6].max() for m in mids if 0 <= m < n]
+        self.level = float(np.median(lv)) if lv else float(np.percentile(env, 85))
+        # local background: the 15th percentile of the 4 s around every point, sampled every 0.25 s
+        pts = np.arange(0, n, 25)
+        loc = np.array([np.percentile(env[max(0, p - 200):p + 200], 15) for p in pts])
+        self.floor = np.interp(np.arange(n), pts, loc)
+        peak = np.array([env[max(0, j - 1):j + 2].max() for j in range(n)])
+        self.ok = ((peak < self.level - self.BELOW) | (peak < self.floor + self.NEAR_FLOOR))
+        self.peak = peak
+
+    def bounds(self, a, b):
+        """How far the two edges of a cut may move: never past the word before or after it, and at most
+        INSIDE seconds (a third of a short word) into it."""
+        prev = [w for w in self.kept if w[0] < a]
+        nxt = [w for w in self.kept if w[1] > b]
+        lo = prev[-1][1] - min(self.INSIDE, 0.35 * (prev[-1][1] - prev[-1][0])) if prev else 0.0
+        hi = nxt[0][0] + min(self.INSIDE, 0.35 * (nxt[0][1] - nxt[0][0])) if nxt else float("inf")
+        return lo, hi
+
+    def at(self, t):
+        j = int(round(t * 100))
+        return not (0 < j < len(self.e) - 1) or bool(self.ok[j])
+
+    def nearest(self, t, lo, hi):
+        """The quiet moment closest to t inside [lo, hi] (and within REACH of t); None when there is none."""
+        if self.at(t):
+            return t
+        j, n = int(round(t * 100)), len(self.e)
+        a = max(1, int(np.ceil(max(lo, t - self.REACH) * 100)))
+        b = min(n - 2, int(np.floor(min(hi, t + self.REACH) * 100)))
+        cand = [k for k in range(a, b + 1) if self.ok[k]]
+        if not cand:
+            return None
+        # a quiet moment between two words beats one inside a word (a silent "k" or "t" in mid-word is quiet too)
+        k = min(cand, key=lambda k: (bool(self.word[k]), abs(k - j), self.peak[k]))
+        # step into the quiet stretch a little, so the fade does not start on the last letter
+        step = 1 if k > j else -1
+        for _ in range(2):
+            if a <= k + step <= b and self.ok[k + step] and not self.word[k + step]:
+                k += step
+        return k / 100.0
+
+
+def snap_cuts(cuts, quiet, dur):
+    """Move every cut edge onto a quiet moment. Returns (cuts, fillers left in, edges still on sound)."""
+    out, left, loud = [], 0, []
+    for a, b, r in cuts:
+        mid = (a + b) / 2
+        lo, hi = quiet.bounds(a, b)
+        na = 0.0 if a <= 0.011 else quiet.nearest(a, min(lo, a), mid)
+        nb = dur if b >= dur - 0.011 else quiet.nearest(b, mid, min(max(hi, b), dur))
+        small = "filler" in r or "stutter" in r
+        if (na is None or nb is None) and small:
+            left += 1          # joined to its neighbour: cutting it would clip a letter
+            continue
+        if na is None:
+            na = a; loud.append(round(a, 2))
+        if nb is None:
+            nb = b; loud.append(round(b, 2))
+        if nb - na > 0.15:
+            out.append((na, nb, r))
+        elif small:
+            left += 1
+    return out, left, loud
+
+
+def touching(cuts, words, meant, slack=0.0):
+    """Words that stay but lose more than `slack` seconds to a cut."""
+    return sum(1 for a, b, _ in cuts for i, w in enumerate(words)
+               if i not in meant and min(b, w["e"]) - max(a, w["s"]) > slack + 1e-6)
+
+
+def plan(words, dur, pause, keep, stutter, strong, extra=(), min_piece=0.5, quiet=None):
     cut = list(extra)
     meant = set()
     for i, w in enumerate(words):
@@ -173,6 +276,11 @@ def plan(words, dur, pause, keep, stutter, strong, extra=(), min_piece=0.5):
             cut.append((spoken[-1]["e"] + keep, dur, "pause"))
     cut = [protect(a, b, r, words, meant) for a, b, r in cut]
     cut = sorted((max(0.0, a), min(dur, b), r) for a, b, r in cut if b - a > 0.15)
+    plan.left, plan.loud = 0, []
+    if quiet is not None:
+        quiet = Quiet(quiet, words, meant)
+        cut, plan.left, plan.loud = snap_cuts(cut, quiet, dur)
+        cut = sorted(cut)
     merged = []
     for a, b, r in cut:
         if merged and a <= merged[-1][1] + 0.05:
@@ -201,7 +309,9 @@ def plan(words, dur, pause, keep, stutter, strong, extra=(), min_piece=0.5):
         else:
             nb = [m for m in merged if abs(m[1] - x) < 1e-6 or abs(m[0] - y) < 1e-6]
             merged.remove(min(nb, key=lambda m: (m[2] == "interviewer", m[1] - m[0])))
-    plan.touching = touching(merged, words, meant)
+    plan.touching = touching(merged, words, meant, Quiet.INSIDE + 0.02 if quiet is not None else 0.0)
+    if quiet is not None:      # what is left after merging: every edge inside the clip must sit on a quiet moment
+        plan.loud = sorted({round(t, 2) for a, b, _ in merged for t in (a, b) if 0.011 < t < dur - 0.011 and not quiet.at(t)})
     return merged, keeps_of(merged)
 
 
@@ -214,6 +324,8 @@ def main():
     ap.add_argument("--min-piece", type=float, default=0.5, help="shortest piece left between two cuts")
     ap.add_argument("--style", choices=["doc", "vlog"], help="vlog: walking and showing things, keep longer pauses")
     ap.add_argument("--no-stutter", action="store_true")
+    ap.add_argument("--no-snap", action="store_true",
+                    help="trust Whisper's word times; do not move cut points onto quiet moments of the sound")
     ap.add_argument("--strong", action="store_true", help="also cut stand-alone şey / yani / like")
     ap.add_argument("--drop-interviewer", action="store_true",
                     help="also cut the interviewer's sentences (questions), found by speakers.py")
@@ -264,7 +376,9 @@ def main():
             else:
                 print(f"{cid}: voices not separable, questions kept", file=sys.stderr)
             words = [w for w in words if not any(x <= w["s"] and w["e"] <= y + 0.05 for x, y, _ in extra)]
-        cuts, keeps = plan(words, dur, a.pause, a.keep, not a.no_stutter, a.strong, extra, a.min_piece)
+        env = None if a.no_snap else envelope(c["path"])
+        cuts, keeps = plan(words, dur, a.pause, a.keep, not a.no_stutter, a.strong, extra, a.min_piece, env)
+        quiet = env
         (out / f"{cid}_cuts.json").write_text(json.dumps(
             [{"from": round(x, 2), "to": round(y, 2), "reason": r} for x, y, r in cuts], ensure_ascii=False, indent=1))
         rate = rate_of(c.get("fps") or 25)
@@ -317,7 +431,12 @@ def main():
         rec = {"original_s": round(dur, 1), "tightened_s": round(new_len, 1), "saved_s": round(dur - new_len, 1),
                "cuts": len(cuts), "fillers": sum("filler" in r for _, _, r in cuts),
                "stutters": sum("stutter" in r for _, _, r in cuts), "pauses": sum("pause" in r for _, _, r in cuts),
-               "interviewer_sentences": inter, "words_touched": plan.touching}
+               "interviewer_sentences": inter, "words_touched": plan.touching,
+               "edges_on_sound": len(plan.loud), "fillers_left_joined": plan.left}
+        if plan.loud:
+            rec["listen_at_s"] = plan.loud
+        if quiet is None:
+            rec["note"] = "cut points not checked against the sound (no audio, or --no-snap)"
         if a.render:
             aud = cleaned.get(cid) if a.clean else None
             vpre = grades.get(cid, "") if a.grade else ""
